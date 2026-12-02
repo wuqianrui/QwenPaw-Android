@@ -18,18 +18,34 @@ import com.qwenpaw.chat.R
 import com.qwenpaw.chat.model.ChatMessage
 import com.qwenpaw.chat.model.MessageSegment
 import com.qwenpaw.chat.util.ImageDecode
+import com.qwenpaw.chat.widget.MarkdownTextRenderer
 import io.noties.markwon.Markwon
 import io.noties.markwon.ext.tables.TablePlugin
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tasklist.TaskListPlugin
 import io.noties.markwon.syntax.SyntaxHighlightPlugin
+import kotlinx.coroutines.CoroutineScope
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
+/**
+ * 聊天消息列表适配器。
+ *
+ * 两种渲染路径：
+ * - **实时流式**：只有一个 assistant 气泡在长字，每 24ms 一次刷新。走 payload 局部更新
+ *   （[PAYLOAD_CONTENT] / [PAYLOAD_THINKING] / [PAYLOAD_USAGE]），只动变化的那一个子视图，
+ *   不重走图片解码、分段视图重建、时间格式化——否则每秒 40 次整块 rebind 会明显掉帧。
+ * - **历史消息**：服务端把一轮对话聚合成带工具调用行的多段结构（[ChatMessage.segments]），
+ *   按原顺序逐段渲染。
+ *
+ * Markdown 解析放在 [MarkdownTextRenderer] 里，每个 ViewHolder 一个实例：
+ * 解析在后台线程跑、同一时刻只跑一份、期间的新帧只保留最新一份，主线程只做 `setParsedMarkdown`。
+ */
 class ChatAdapter(
-    private val context: Context
+    private val context: Context,
+    private val scope: CoroutineScope
 ) : RecyclerView.Adapter<ChatAdapter.MessageViewHolder>() {
 
     private val messages = mutableListOf<ChatMessage>()
@@ -52,8 +68,10 @@ class ChatAdapter(
     fun updateLastMessage(content: String) {
         if (messages.isNotEmpty() && messages.last().role == "assistant") {
             val lastIndex = messages.lastIndex
+            if (messages[lastIndex].content == content) return
             messages[lastIndex] = messages[lastIndex].copy(content = content)
-            notifyItemChanged(lastIndex)
+            // 带 payload 的局部刷新:只更新正文,不重走图片解码/时间/用量等整块绑定
+            notifyItemChanged(lastIndex, PAYLOAD_CONTENT)
         }
     }
 
@@ -61,7 +79,7 @@ class ChatAdapter(
         if (messages.isNotEmpty() && messages.last().role == "assistant") {
             val lastIndex = messages.lastIndex
             messages[lastIndex] = messages[lastIndex].copy(usage = usage)
-            notifyItemChanged(lastIndex)
+            notifyItemChanged(lastIndex, PAYLOAD_USAGE)
         }
     }
 
@@ -71,7 +89,7 @@ class ChatAdapter(
             val lastIndex = messages.lastIndex
             if (messages[lastIndex].thinking == text) return
             messages[lastIndex] = messages[lastIndex].copy(thinking = text)
-            notifyItemChanged(lastIndex)
+            notifyItemChanged(lastIndex, PAYLOAD_THINKING)
         }
     }
 
@@ -82,17 +100,39 @@ class ChatAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): MessageViewHolder {
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_message, parent, false)
-        return MessageViewHolder(view)
+        // 每个 ViewHolder 自带渲染器:后台解析 Markdown,避免流式时每帧重解析卡主线程
+        return MessageViewHolder(view, MarkdownTextRenderer(scope, markwon))
     }
 
     override fun onBindViewHolder(holder: MessageViewHolder, position: Int) {
+        holder.bind(messages[position], dateFormat, markwon)
+    }
+
+    override fun onBindViewHolder(holder: MessageViewHolder, position: Int, payloads: MutableList<Any>) {
         val message = messages[position]
+        // 流式输出走局部刷新:只动变化的那个子视图,跳过图片解码/分段重建等重活
+        if (payloads.isNotEmpty() && message.role == "assistant" && message.segments.isEmpty()) {
+            holder.bindPartial(message, payloads)
+            return
+        }
         holder.bind(message, dateFormat, markwon)
+    }
+
+    override fun onViewRecycled(holder: MessageViewHolder) {
+        super.onViewRecycled(holder)
+        // 滑出屏幕的 ViewHolder 不再需要继续解析 Markdown
+        holder.cancelPendingRender()
     }
 
     override fun getItemCount(): Int = messages.size
 
-    class MessageViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+    /**
+     * @param renderer 该 item 专属的 Markdown 渲染器（内部含后台解析协程与合并逻辑）
+     */
+    class MessageViewHolder(
+        itemView: View,
+        private val renderer: MarkdownTextRenderer
+    ) : RecyclerView.ViewHolder(itemView) {
         private val userContainer: LinearLayout = itemView.findViewById(R.id.userContainer)
         private val imageViewUserImage: ImageView = itemView.findViewById(R.id.imageViewUserImage)
         private val textViewMessage: TextView = itemView.findViewById(R.id.textViewMessage)
@@ -142,7 +182,8 @@ class ChatAdapter(
                     } else {
                         clearDynamicSegments()
                         textViewAssistant.visibility = View.VISIBLE
-                        markwon.setMarkdown(textViewAssistant, message.content)
+                        // 走后台解析:流式时每帧都会调用,解析不能压在主线程
+                        renderer.render(textViewAssistant, message.content)
                     }
                     textViewAssistantTime.text = timeText
                     if (message.usage.isNullOrEmpty()) {
@@ -154,6 +195,37 @@ class ChatAdapter(
                 }
             }
         }
+
+        /**
+         * 局部刷新:流式输出时只更新发生变化的子视图。
+         * 相比整块 [bind],省掉了图片解码、分段视图重建、时间格式化等与本帧无关的开销。
+         */
+        fun bindPartial(message: ChatMessage, payloads: MutableList<Any>) {
+            if (payloads.contains(PAYLOAD_CONTENT)) {
+                textViewAssistant.visibility = View.VISIBLE
+                renderer.render(textViewAssistant, message.content)
+            }
+            if (payloads.contains(PAYLOAD_THINKING)) {
+                val thinking = message.thinking
+                if (thinking.isNullOrEmpty()) {
+                    textViewAssistantThinking.visibility = View.GONE
+                } else {
+                    textViewAssistantThinking.visibility = View.VISIBLE
+                    textViewAssistantThinking.text = thinking
+                }
+            }
+            if (payloads.contains(PAYLOAD_USAGE)) {
+                if (message.usage.isNullOrEmpty()) {
+                    textViewAssistantUsage.visibility = View.GONE
+                } else {
+                    textViewAssistantUsage.visibility = View.VISIBLE
+                    textViewAssistantUsage.text = message.usage
+                }
+            }
+        }
+
+        /** 视图被回收时取消未完成的 Markdown 解析 */
+        fun cancelPendingRender() = renderer.cancel()
 
         /**
          * 用户消息图片:
@@ -319,5 +391,12 @@ class ChatAdapter(
             "get_current_time" -> R.drawable.ic_tool_time
             else -> R.drawable.ic_tool_generic
         }
+    }
+
+    companion object {
+        // 局部刷新的 payload 标识:流式输出每 24ms 触发一次,必须走轻量路径
+        private const val PAYLOAD_CONTENT = "payload_content"
+        private const val PAYLOAD_THINKING = "payload_thinking"
+        private const val PAYLOAD_USAGE = "payload_usage"
     }
 }

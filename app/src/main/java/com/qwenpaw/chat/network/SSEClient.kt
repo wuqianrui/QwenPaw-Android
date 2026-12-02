@@ -20,6 +20,23 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
+/**
+ * QwenPaw 聊天接口的 SSE 客户端（`POST /api/console/chat`）。
+ *
+ * 协议是 AgentScope Runtime 2.0 的扩展格式，响应体是一串 `data: {...}` 事件，
+ * 按 `object` 字段分成四类（详见 [sendMessage] 内的分派注释）：
+ * - `response`：整体生命周期 created → in_progress → completed / failed
+ * - `message` ：一条消息开始（`type` 为 reasoning / message）或完成（带该条全文）
+ * - `content` ：**token 级增量**，`status` 恒为 null，文本在顶层 `text`
+ * - `turn_usage`：本轮调用量
+ *
+ * 注意两个易踩的坑：
+ * 1. 不能用 `status != null` 过滤事件——逐字增量全是 null，会被整轮丢掉；
+ * 2. `output[]` 里同时含 reasoning（模型思考）与 message（正式回答），提取正文必须按 `type` 过滤。
+ *
+ * 本类只负责「把字节流翻译成 [SSEEvent]」，不关心渲染节奏；
+ * 逐字上屏由 `widget.Typewriter` 在 UI 层控制。
+ */
 class SSEClient(
     private val baseUrl: String,
     private val agentId: String,
@@ -27,6 +44,10 @@ class SSEClient(
 ) {
     private val gson = Gson()
 
+    /**
+     * 发送一条消息并返回事件流。调用方需在协程中 collect。
+     * 网络异常、非 200、解析失败都会以 [SSEEvent.Error] 抛出，不会中断 Flow。
+     */
     suspend fun sendMessage(request: ChatRequest): Flow<SSEEvent> = flow {
         val url = URL("$baseUrl/api/console/chat")
         val connection = url.openConnection() as HttpURLConnection
@@ -223,7 +244,14 @@ class SSEClient(
     }
 }
 
+/**
+ * 从 SSE 字节流翻译出来的 UI 层事件。
+ *
+ * 只保留 UI 真正需要的语义，原始 JSON 结构不外泄到界面层；
+ * [text] 字段一律是「到目前为止的完整文本」而非增量片段，调用方直接覆盖显示即可。
+ */
 sealed class SSEEvent {
+    /** 一轮对话开始：UI 应立即创建一个空的 assistant 气泡 */
     data class Created(val response: ChatResponse) : SSEEvent()
 
     /**
@@ -232,9 +260,18 @@ sealed class SSEEvent {
      */
     data class Delta(val text: String) : SSEEvent()
 
+    /** response 级 in_progress：仅在已累积到文本时发出（正常逐字流走 [Delta]，这条是兜底） */
     data class InProgress(val response: ChatResponse, val text: String) : SSEEvent()
+
+    /** 本轮回答结束，[text] 为服务端确认的最终全文（已过滤思考段） */
     data class Completed(val response: ChatResponse, val text: String) : SSEEvent()
+
+    /** 调用量统计，显示在气泡下方小字，不入库 */
     data class TurnUsage(val usage: TurnUsageResponse) : SSEEvent()
+
+    /** 连接异常 / 非 200 / 解析失败；UI 侧需 toast 并在气泡上留痕 */
     data class Error(val message: String) : SSEEvent()
+
+    /** 未识别的事件，交给 UI 兜底尝试取回答段文本 */
     data class Unknown(val response: ChatResponse) : SSEEvent()
 }

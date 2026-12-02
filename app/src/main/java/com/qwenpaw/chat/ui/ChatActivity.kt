@@ -27,7 +27,6 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import androidx.recyclerview.widget.SimpleItemAnimator
 import com.qwenpaw.chat.R
 import com.qwenpaw.chat.data.ChatRepository
 import com.qwenpaw.chat.model.ChatMessage
@@ -46,6 +45,7 @@ import com.qwenpaw.chat.util.TokenManager
 import com.qwenpaw.chat.widget.AIFaceBackdrop
 import com.qwenpaw.chat.widget.AIFaceView
 import com.qwenpaw.chat.widget.BotEmotion
+import com.qwenpaw.chat.widget.Typewriter
 import com.slientwhale.library.core.concurrent._delay
 import com.slientwhale.library.core.kotlin.toast
 import com.slientwhale.library.core.utils.TimeFormatUtils
@@ -103,13 +103,18 @@ class ChatActivity : AppCompatActivity() {
     // 服务端虽然逐字推流,但网络层会把事件攒成 100~500ms 一批到达(实测 109 次刷新集中在 1.1s 内,
     // 末尾还有一次近 200 字的大跳变),直接照原样渲染会看到"几段蹦出来"。
     // 这里把涨落解耦:网络给的是"目标全文",UI 按固定节奏往目标追,追到就停。
-    private var revealJob: Job? = null
-    private var revealTarget: String = ""
-    private var revealShown: Int = 0
+    private val typewriter by lazy {
+        Typewriter(lifecycleScope) { text ->
+            adapter.updateLastMessage(text)
+            scrollToBottom()
+        }
+    }
 
     // ---------------- 等待期思考提示 ----------------
-    // 首字要等模型推理,这段空窗期在 Agent 气泡里用打字机轮播提示语代替转圈,提示语打完停 0.7s 再换下一句。
+    // 首字要等模型推理,这段空窗期用打字机轮播提示语代替转圈。
+    // 提示语渲染在气泡上方的辅助字里(不占气泡内容),切换处不停留,每句总时长比基准多 1.2 秒。
     private var thinkingJob: Job? = null
+    // 注意:每句都以 emoji 开头(代理对),逐字推进必须按码点切分,见 startThinkingHint()
     private val thinkingPhrases = listOf(
         "🫧 思考，请耐心等待......",
         "🫧 好答案值得耐心思考......",
@@ -383,14 +388,14 @@ class ChatActivity : AppCompatActivity() {
     }
 
     private fun setupRecyclerView(context: Context) {
-        adapter = ChatAdapter(context = context)
+        adapter = ChatAdapter(context = context, scope = lifecycleScope)
         // stackFromEnd:内容不足一屏时从底部开始排,流式增长时最后一条始终贴着底部,把上面的内容顶上去。
         // 否则列表从顶部排,长回答增长时会出现"回答气泡上方一大段空白、还能继续下滑"的错位。
         recyclerView.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         recyclerView.adapter = adapter
-        // 流式回复时同一条消息会被高频 notifyItemChanged,关闭交叉淡入淡出动画避免逐字更新闪烁
-        (recyclerView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
-        // 插入/移动类动画同样关掉:高频增删时残留的 item 位移会让气泡之间出现空白,要等停止更新才归位
+        // 彻底关掉 item 动画:流式时每秒约 40 次 notifyItemChanged,
+        // 残留的淡入淡出/位移会让气泡之间出现空白,且要等更新停止才归位。
+        // (只关 supportsChangeAnimations 不够——插入/移动类动画同样会残留)
         recyclerView.itemAnimator = null
     }
 
@@ -733,6 +738,8 @@ class ChatActivity : AppCompatActivity() {
         val imageLocalPath = pendingImageFile?.absolutePath
         if (message.isEmpty() && imageUrl == null) return
 
+        // 上一轮若还在推流,先停干净:取消协程 + 清空打字机游标 + 关掉思考提示语,
+        // 否则新一轮的 Created 会复用上一轮残留的游标,气泡会从半截文本开始长
         chatJob?.cancel()
         resetReveal()
         stopThinkingHint()
@@ -764,11 +771,17 @@ class ChatActivity : AppCompatActivity() {
                     setLoading(false)
                 }
                 .onCompletion {
+                    // 流结束（正常/异常/取消）都要收尾：关 loading、停提示语、机器人回正
                     setLoading(false)
                     stopThinkingHint()
                     isChatState.value = false
                     botState.value = BotEmotion.HAPPY
                 }
+                // 事件 → UI 的映射关系：
+                //   Created   → 先立一个空气泡，并在气泡上方开始轮播思考提示语
+                //   Delta     → 逐字增量，交给 Typewriter 按 UI 节奏推进（不直接上屏）
+                //   Completed → 用服务端全文立即落位，避免收尾还在慢慢追
+                //   TurnUsage → 气泡下方小字显示 token 用量
                 .collect { event ->
                     when (event) {
                         is SSEEvent.Created -> {
@@ -832,57 +845,18 @@ class ChatActivity : AppCompatActivity() {
     /**
      * 把气泡推进到 [target] 全文。
      * - immediate=true:立刻到位(完成/错误/兜底场景)
-     * - 否则复用打字机协程,每 24ms 往目标追 1~6 字(落后越多追得越快),追到即停。
-     *   网络批量到达不影响观感,因为这里只认"目标全文",节奏由 UI 控。
+     * - 否则交给 [Typewriter]:它只认"目标全文",按 24ms 一帧往目标追,网络成批到达也不影响观感。
      */
     private fun revealTo(target: String, immediate: Boolean = false) {
-        revealTarget = target
-        if (immediate) {
-            revealJob?.cancel()
-            revealJob = null
-            revealShown = target.length
-            if (adapter.itemCount > 0) {
-                adapter.updateLastMessage(target)
-                scrollToBottom()
-            }
-            return
-        }
-        // 目标被整体替换(非纯追加)时把游标收回到不越界
-        if (revealShown > target.length) revealShown = target.length
-        if (revealJob?.isActive == true) return
-        revealJob = lifecycleScope.launch {
-            val startedAt = System.currentTimeMillis()
-            while (isActive && revealShown < revealTarget.length) {
-                val remaining = revealTarget.length - revealShown
-                val step = when {
-                    remaining > 240 -> 6
-                    remaining > 90 -> 4
-                    remaining > 30 -> 2
-                    else -> 1
-                }
-                revealShown = (revealShown + step).coerceAtMost(revealTarget.length)
-                if (adapter.itemCount > 0) {
-                    adapter.updateLastMessage(revealTarget.substring(0, revealShown))
-                    scrollToBottom()
-                }
-                delay(24)
-            }
-            if (Log.isLoggable("StreamTrace", Log.DEBUG)) {
-                Log.d("StreamTrace", "reveal done ${revealShown} chars in ${System.currentTimeMillis() - startedAt}ms")
-            }
-        }
+        if (adapter.itemCount == 0) return
+        if (immediate) typewriter.finish(target) else typewriter.setTarget(target)
     }
 
     /** 新一轮消息开始:重置打字机状态 */
-    private fun resetReveal() {
-        revealJob?.cancel()
-        revealJob = null
-        revealTarget = ""
-        revealShown = 0
-    }
+    private fun resetReveal() = typewriter.reset()
 
     /**
-     * 在 Agent 气泡上方轮播思考提示语:
+     * 在 Agent 气泡上方轮播思考提示语（无限循环，直到 [stopThinkingHint] 取消）：
      * 首字直接出现(不做打字动画,避免切换时有半拍空窗) → 第二个字起逐字吐出 → 打完立刻切下一句。
      * 每句总时长比基准速度多 1.2s(按字数平摊到每个字),切换处不留空档。
      */
@@ -920,6 +894,10 @@ class ChatActivity : AppCompatActivity() {
         scrollToBottom()
     }
 
+    /**
+     * 停止提示语轮播并清空辅助字。
+     * 首个增量到达、回答完成、发送失败、开始新一轮时都要调用,否则提示语会残留在气泡上方。
+     */
     private fun stopThinkingHint() {
         thinkingJob?.cancel()
         thinkingJob = null

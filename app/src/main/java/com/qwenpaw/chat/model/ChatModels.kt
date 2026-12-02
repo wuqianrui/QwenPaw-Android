@@ -75,6 +75,21 @@ data class TextContent(
     val delta: Any? = null
 )
 
+/**
+ * SSE 单条事件（`data: {...}` 反序列化后的统一结构）。
+ *
+ * 服务端在一轮对话里会推四类事件，字段填充情况各不相同，**用 `object` 区分而不是 `status`**：
+ *
+ * | object | status | 关键字段 | 说明 |
+ * | --- | --- | --- | --- |
+ * | `response` | created / in_progress / completed / failed | `output[]` | 整体生命周期；completed 带全量 output |
+ * | `message` | in_progress / completed | `type`、`content[]` | 声明一条新消息开始；completed 带该条全文 |
+ * | `content` | **null** | `text`、`msg_id`、`delta` | token 级增量，逐字流式的真正载体 |
+ * | （无 object） | — | `type = "turn_usage"` | 本轮调用量统计 |
+ *
+ * 历史教训：早期版本用 `status?.isNotEmpty() == true` 过滤事件，导致 status 为 null 的
+ * `content` 增量被全部丢弃，整轮回答只能等最后一条 completed 一次性出现。
+ */
 data class ChatResponse(
     val sequence_number: Int,
     val `object`: String,

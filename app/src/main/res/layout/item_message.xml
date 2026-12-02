@@ -58,7 +58,9 @@
             android:textSize="10sp" />
     </LinearLayout>
 
-    <!-- Agent 气泡上方的辅助字:等待首字期间以打字机轮播思考提示,不占用气泡内部 -->
+    <!-- Agent 气泡上方的辅助字:等待首字期间以打字机轮播思考提示,不占用气泡内部。
+         注意:这里不要写 layout_marginBottom —— 它只被 top 约束,底部 margin 不参与布局计算,
+         与下方气泡的间距必须写在 assistantContainer 的 layout_marginTop 上。 -->
     <TextView
         android:id="@+id/textViewAssistantThinking"
         android:layout_width="wrap_content"
@@ -70,7 +72,8 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- AI 气泡区:容器内按顺序渲染正文段与工具调用行(历史聚合);实时聊天仅显示 textViewAssistant -->
+    <!-- AI 气泡区:容器内按顺序渲染正文段与工具调用行(历史聚合);实时聊天仅显示 textViewAssistant。
+         layout_marginTop 是与上方辅助字的间距;辅助字 GONE 时用 goneMarginTop=0dp 回落,避免所有气泡凭空多出间距。 -->
     <LinearLayout
         android:id="@+id/assistantContainer"
         android:layout_width="wrap_content"
