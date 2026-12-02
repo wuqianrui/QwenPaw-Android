@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
@@ -53,6 +54,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -96,6 +98,23 @@ class ChatActivity : AppCompatActivity() {
     private lateinit var authService: AuthService
 
     private var chatJob: Job? = null
+
+    // ---------------- 打字机外壳 ----------------
+    // 服务端虽然逐字推流,但网络层会把事件攒成 100~500ms 一批到达(实测 109 次刷新集中在 1.1s 内,
+    // 末尾还有一次近 200 字的大跳变),直接照原样渲染会看到"几段蹦出来"。
+    // 这里把涨落解耦:网络给的是"目标全文",UI 按固定节奏往目标追,追到就停。
+    private var revealJob: Job? = null
+    private var revealTarget: String = ""
+    private var revealShown: Int = 0
+
+    // ---------------- 等待期思考提示 ----------------
+    // 首字要等模型推理,这段空窗期在 Agent 气泡里用打字机轮播提示语代替转圈,提示语打完停 0.7s 再换下一句。
+    private var thinkingJob: Job? = null
+    private val thinkingPhrases = listOf(
+        "🫧 思考，请耐心等待......",
+        "🫧 好答案值得耐心思考......",
+        "🖊️ 容我细细思考......"
+    )
 
     // ---------------- 图片附件(Photo Picker → 上传 → 随消息发送) ----------------
 
@@ -365,10 +384,23 @@ class ChatActivity : AppCompatActivity() {
 
     private fun setupRecyclerView(context: Context) {
         adapter = ChatAdapter(context = context)
-        recyclerView.layoutManager = LinearLayoutManager(this)
+        // stackFromEnd:内容不足一屏时从底部开始排,流式增长时最后一条始终贴着底部,把上面的内容顶上去。
+        // 否则列表从顶部排,长回答增长时会出现"回答气泡上方一大段空白、还能继续下滑"的错位。
+        recyclerView.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         recyclerView.adapter = adapter
-        // 流式回复时同一条消息会被高频 notifyItemChanged,关闭 change 交叉淡入淡出动画避免逐字更新闪烁
+        // 流式回复时同一条消息会被高频 notifyItemChanged,关闭交叉淡入淡出动画避免逐字更新闪烁
         (recyclerView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
+        // 插入/移动类动画同样关掉:高频增删时残留的 item 位移会让气泡之间出现空白,要等停止更新才归位
+        recyclerView.itemAnimator = null
+    }
+
+    /** 内容增长后把视图钉到最底部:等下一次布局完成再滚,避免用旧的 item 高度算位置而留白 */
+    private fun scrollToBottom() {
+        recyclerView.post {
+            if (adapter.itemCount > 0) {
+                recyclerView.scrollToPosition(adapter.itemCount - 1)
+            }
+        }
     }
 
     private fun setupClickListeners() {
@@ -702,6 +734,8 @@ class ChatActivity : AppCompatActivity() {
         if (message.isEmpty() && imageUrl == null) return
 
         chatJob?.cancel()
+        resetReveal()
+        stopThinkingHint()
         editTextMessage.text?.clear()
         // 附件已随本条消息消费,清除待发送状态(已落盘缓存保留)
         pendingImageFile = null
@@ -731,27 +765,41 @@ class ChatActivity : AppCompatActivity() {
                 }
                 .onCompletion {
                     setLoading(false)
+                    stopThinkingHint()
                     isChatState.value = false
                     botState.value = BotEmotion.HAPPY
                 }
                 .collect { event ->
                     when (event) {
                         is SSEEvent.Created -> {
+                            resetReveal()
                             adapter.addMessage(ChatMessage(role = "assistant", content = ""))
                             recyclerView.scrollToPosition(adapter.itemCount - 1)
+                            // 首字到达前先在气泡里打字轮播思考提示,替代转圈
+                            startThinkingHint()
+                        }
+                        is SSEEvent.Delta -> {
+                            // token 级增量:event.text 是累积到目前的完整回答,交给打字机按 UI 节奏推进
+                            // 流式排障开关:adb shell setprop log.tag.StreamTrace DEBUG
+                            if (Log.isLoggable("StreamTrace", Log.DEBUG)) {
+                                Log.d("StreamTrace", "delta ${System.currentTimeMillis()} len=${event.text.length}")
+                            }
+                            if (event.text.isNotEmpty() && adapter.itemCount > 0) {
+                                stopThinkingHint()   // 真有字了,提示语让位
+                                revealTo(event.text)
+                            }
                         }
                         is SSEEvent.InProgress -> {
-                            if (event.text.isNotEmpty()) {
-                                if (adapter.itemCount > 0) {
-                                    adapter.updateLastMessage(event.text)
-                                    recyclerView.scrollToPosition(adapter.itemCount - 1)
-                                }
+                            if (event.text.isNotEmpty() && adapter.itemCount > 0) {
+                                stopThinkingHint()
+                                revealTo(event.text)
                             }
                         }
                         is SSEEvent.Completed -> {
+                            stopThinkingHint()
                             if (event.text.isNotEmpty()) {
-                                adapter.updateLastMessage(event.text)
-                                recyclerView.scrollToPosition(adapter.itemCount - 1)
+                                // 最终文本以服务端为准,直接落位,避免收尾还在慢慢追
+                                revealTo(event.text, immediate = true)
                             }
                         }
                         is SSEEvent.TurnUsage -> {
@@ -763,17 +811,121 @@ class ChatActivity : AppCompatActivity() {
                         }
                         is SSEEvent.Error -> {
                             showError(event.message)
+                            resetReveal()
+                            stopThinkingHint()
                             adapter.updateLastMessage("错误: ${event.message}")
                         }
                         is SSEEvent.Unknown -> {
-                            val text = event.response.output?.firstOrNull()
-                                ?.content?.firstOrNull()?.text ?: ""
+                            // 兜底:取回答段文本,跳过 reasoning(思考)段
+                            val text = event.response.output
+                                ?.firstOrNull { it.type != "reasoning" }
+                                ?.content?.firstOrNull { it.type == "text" }?.text ?: ""
                             if (text.isNotEmpty()) {
-                                adapter.updateLastMessage(text)
+                                revealTo(text, immediate = true)
                             }
                         }
                     }
                 }
+        }
+    }
+
+    /**
+     * 把气泡推进到 [target] 全文。
+     * - immediate=true:立刻到位(完成/错误/兜底场景)
+     * - 否则复用打字机协程,每 24ms 往目标追 1~6 字(落后越多追得越快),追到即停。
+     *   网络批量到达不影响观感,因为这里只认"目标全文",节奏由 UI 控。
+     */
+    private fun revealTo(target: String, immediate: Boolean = false) {
+        revealTarget = target
+        if (immediate) {
+            revealJob?.cancel()
+            revealJob = null
+            revealShown = target.length
+            if (adapter.itemCount > 0) {
+                adapter.updateLastMessage(target)
+                scrollToBottom()
+            }
+            return
+        }
+        // 目标被整体替换(非纯追加)时把游标收回到不越界
+        if (revealShown > target.length) revealShown = target.length
+        if (revealJob?.isActive == true) return
+        revealJob = lifecycleScope.launch {
+            val startedAt = System.currentTimeMillis()
+            while (isActive && revealShown < revealTarget.length) {
+                val remaining = revealTarget.length - revealShown
+                val step = when {
+                    remaining > 240 -> 6
+                    remaining > 90 -> 4
+                    remaining > 30 -> 2
+                    else -> 1
+                }
+                revealShown = (revealShown + step).coerceAtMost(revealTarget.length)
+                if (adapter.itemCount > 0) {
+                    adapter.updateLastMessage(revealTarget.substring(0, revealShown))
+                    scrollToBottom()
+                }
+                delay(24)
+            }
+            if (Log.isLoggable("StreamTrace", Log.DEBUG)) {
+                Log.d("StreamTrace", "reveal done ${revealShown} chars in ${System.currentTimeMillis() - startedAt}ms")
+            }
+        }
+    }
+
+    /** 新一轮消息开始:重置打字机状态 */
+    private fun resetReveal() {
+        revealJob?.cancel()
+        revealJob = null
+        revealTarget = ""
+        revealShown = 0
+    }
+
+    /**
+     * 在 Agent 气泡上方轮播思考提示语:
+     * 首字直接出现(不做打字动画,避免切换时有半拍空窗) → 第二个字起逐字吐出 → 打完立刻切下一句。
+     * 每句总时长比基准速度多 1.2s(按字数平摊到每个字),切换处不留空档。
+     */
+    private fun startThinkingHint() {
+        thinkingJob?.cancel()
+        thinkingJob = lifecycleScope.launch {
+            var index = 0
+            while (isActive) {
+                val phrase = thinkingPhrases[index % thinkingPhrases.size]
+                // 按码点切分:提示语以 emoji 开头,按 UTF-16 下标切会把代理对劈成半个字符
+                val total = phrase.codePointCount(0, phrase.length)
+                if (total == 0) {
+                    index++
+                    continue
+                }
+                // 按 1.2s/句 的额外时长折算到每个字间隔
+                val interval = THINKING_TYPE_INTERVAL_MS + THINKING_EXTRA_MS / total
+                showHint(phrase.substring(0, phrase.offsetByCodePoints(0, 1)))   // 首字直接显示
+                for (i in 2..total) {
+                    delay(interval)
+                    if (!isActive) return@launch
+                    showHint(phrase.substring(0, phrase.offsetByCodePoints(0, i)))
+                }
+                index++
+                // 切换处不停留:下一句的首字立刻覆盖当前句
+            }
+        }
+    }
+
+    private fun showHint(text: String) {
+        if (adapter.itemCount == 0) return
+        if (adapter.getLastMessage()?.role != "assistant") return
+        // 提示语渲染在气泡上方的辅助字里,气泡本身先以空壳出现,首字到达后再填充
+        adapter.updateLastMessageThinking(text)
+        scrollToBottom()
+    }
+
+    private fun stopThinkingHint() {
+        thinkingJob?.cancel()
+        thinkingJob = null
+        // 清掉辅助字,避免残留
+        if (adapter.itemCount > 0 && adapter.getLastMessage()?.role == "assistant") {
+            adapter.updateLastMessageThinking(null)
         }
     }
 
@@ -793,7 +945,8 @@ class ChatActivity : AppCompatActivity() {
     }
 
     private fun setLoading(loading: Boolean) {
-        progressBar.visibility = if (loading) View.VISIBLE else View.GONE
+        // 等待期提示改由 Agent 气泡内的打字提示语承担,不再显示转圈
+        progressBar.visibility = View.GONE
         buttonSend.isEnabled = !loading
     }
 
@@ -820,6 +973,10 @@ class ChatActivity : AppCompatActivity() {
         private const val EXTRA_CHAT_ID = "extra_chat_id"
         private const val EXTRA_SESSION_ID = "extra_session_id"
         private const val EXTRA_SESSION_NAME = "extra_session_name"
+
+        // 思考提示语:每字基准间隔 / 每句额外增加的时长(平摊到每个字)
+        private const val THINKING_TYPE_INTERVAL_MS = 105L
+        private const val THINKING_EXTRA_MS = 1200L
 
         // setResult 回传:被修改标题的会话与新名称
         const val EXTRA_RESULT_CHAT_ID = "extra_result_chat_id"

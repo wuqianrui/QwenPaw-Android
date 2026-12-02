@@ -34,7 +34,9 @@ data class ChatMessage(
     val imageLocalPath: String? = null,
     // 用户消息附带图片的服务端路径(上传返回的 url 或历史 image_url),
     // 服务端 media 不提供 HTTP 访问,无本地缓存时仅作占位展示
-    val imageServerPath: String? = null
+    val imageServerPath: String? = null,
+    // 气泡上方的辅助字:等待首字期间轮播的思考提示(不进气泡内容,首字到达后清空)
+    val thinking: String? = null
 )
 
 data class ChatRequest(
@@ -84,7 +86,17 @@ data class ChatResponse(
     val error: ErrorInfo?,
     val session_id: String?,
     var type: String?,
-    val usage: UsageInfo?
+    val usage: UsageInfo?,
+    // ---------------- AgentScope Runtime 2.0 token 级增量事件 ----------------
+    // {"type":"text","delta":true,"index":0,"status":null,"object":"content",
+    //  "msg_id":"msg_xxx","text":"The","sequence_number":4}
+    // 逐字流式的真正载体:status 为 null,文本在顶层 text 字段,靠 msg_id 归属到某条消息
+    val text: String? = null,
+    val msg_id: String? = null,
+    val delta: Boolean? = null,
+    val index: Int? = null,
+    val id: String? = null,
+    val name: String? = null
 )
 
 // 顶层 Bean，对应当前 JSON
@@ -118,7 +130,11 @@ data class ContextUsageInfo(
 
 data class AssistantMessage(
     val role: String,
-    val content: List<TextContent>
+    val content: List<TextContent>,
+    // 消息类型:"message"(回答) / "reasoning"(模型内部思考) / "tool_use" 等。
+    // response 级完成事件的 output 会把思考段和回答段一起塞进来,必须按此字段过滤,
+    // 否则气泡里会出现模型的内心独白。
+    val type: String? = null
 )
 
 data class ErrorInfo(

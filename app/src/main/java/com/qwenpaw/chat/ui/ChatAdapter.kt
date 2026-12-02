@@ -65,6 +65,16 @@ class ChatAdapter(
         }
     }
 
+    /** 更新最后一条 Agent 气泡上方的辅助字(思考提示语);传空串即隐藏 */
+    fun updateLastMessageThinking(text: String?) {
+        if (messages.isNotEmpty() && messages.last().role == "assistant") {
+            val lastIndex = messages.lastIndex
+            if (messages[lastIndex].thinking == text) return
+            messages[lastIndex] = messages[lastIndex].copy(thinking = text)
+            notifyItemChanged(lastIndex)
+        }
+    }
+
     fun getLastMessage(): ChatMessage? {
         return if (messages.isNotEmpty()) messages.last() else null
     }
@@ -89,6 +99,7 @@ class ChatAdapter(
         private val textViewMessageTime: TextView = itemView.findViewById(R.id.textViewMessageTime)
         private val assistantContainer: LinearLayout = itemView.findViewById(R.id.assistantContainer)
         private val textViewAssistant: TextView = itemView.findViewById(R.id.textViewAssistant)
+        private val textViewAssistantThinking: TextView = itemView.findViewById(R.id.textViewAssistantThinking)
         private val textViewAssistantTime: TextView = itemView.findViewById(R.id.textViewAssistantTime)
         private val textViewAssistantUsage: TextView = itemView.findViewById(R.id.textViewAssistantUsage)
 
@@ -98,6 +109,7 @@ class ChatAdapter(
                 "user" -> {
                     userContainer.visibility = View.VISIBLE
                     assistantContainer.visibility = View.GONE
+                    textViewAssistantThinking.visibility = View.GONE
                     textViewAssistantTime.visibility = View.GONE
                     textViewAssistantUsage.visibility = View.GONE
                     bindUserImage(message)
@@ -116,6 +128,14 @@ class ChatAdapter(
                     textViewMessageTime.visibility = View.GONE
                     assistantContainer.visibility = View.VISIBLE
                     textViewAssistantTime.visibility = View.VISIBLE
+                    // 思考提示语显示在气泡上方(辅助字),不占气泡内容
+                    val thinking = message.thinking
+                    if (thinking.isNullOrEmpty()) {
+                        textViewAssistantThinking.visibility = View.GONE
+                    } else {
+                        textViewAssistantThinking.visibility = View.VISIBLE
+                        textViewAssistantThinking.text = thinking
+                    }
                     if (message.segments.isNotEmpty()) {
                         // 历史聚合消息:按原顺序渲染正文段与工具调用行
                         bindSegments(message.segments, markwon)

@@ -2,6 +2,20 @@
 
 基于 QwenPaw RESTful API 的 Android 原生聊天应用，使用 Kotlin 开发，支持 SSE 流式响应。
 
+当前版本：**v1.1**（versionCode 2）
+
+## 更新要点
+
+### v1.1 · 2026-12-02
+
+- **修复逐字流式失效**：SSE 解析从「按 `status` 判空过滤」改为「按 `object` 字段分派」。AgentScope Runtime 2.0 的 token 级增量事件 `status` 恒为 `null`，旧逻辑会把全部增量丢弃，导致回答要等整轮跑完才一次性出现。
+- **修复思考内容混入回答**：完成事件的 `output[]` 同时含 `reasoning` 与 `message` 两段，提取时按 `type` 过滤，气泡只显示正式回答。
+- **新增打字机外壳**：渲染节奏与网络节奏解耦，网络按 250ms 成批到达也能平滑逐字输出。
+- **修复气泡错位**：回答气泡上方出现大段空白、可继续下滑、结束后才归位 → 聊天列表改为 `stackFromEnd = true` 并关闭 item 动画。
+- **新增等待提示**：首字到达前，在 Agent 气泡上方以打字机轮播 `🫧 思考，请耐心等待......` 等三句提示语，替代原来的转圈。
+
+> 详细的排查过程、真实事件结构与经验教训见 [2026-12-02 开发记录](docs/dev-record/log-20261202.md)。
+
 ## 接口文档
 
 [api导航](https://qwenpaw.agentscope.io/docs/api-tutorial)

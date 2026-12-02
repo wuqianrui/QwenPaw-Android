@@ -4,7 +4,6 @@ import android.util.Log
 import com.google.gson.Gson
 import com.qwenpaw.chat.model.ChatRequest
 import com.qwenpaw.chat.model.ChatResponse
-import com.qwenpaw.chat.model.TextContent
 import com.qwenpaw.chat.model.TurnUsageResponse
 import com.slientwhale.library.core.widget.xcrash.XCrashUtils
 import kotlinx.coroutines.Dispatchers
@@ -69,58 +68,99 @@ class SSEClient(
             }
 
             val reader = BufferedReader(InputStreamReader(connection.inputStream, "UTF-8"))
-            // 本次请求的流式累积文本:in_progress 增量逐段拼接,InProgress 事件携带到目前为止的完整文本供气泡打字机式展示
-            val streamed = StringBuilder()
+            // 可见回答的累积文本:content 增量逐段合并,InProgress/Delta 事件携带到目前为止的完整文本,
+            // 供气泡做打字机式展示
+            val answer = StringBuilder()
+            // 当前 message 级对象的类型(reasoning / message)。
+            // 服务端先推 type=reasoning 的思考流,再推 type=message 的回答流;
+            // 两类 content 增量事件除了 msg_id 没有区分字段,只能靠前一条 message 事件记住归属,
+            // 否则思考文本会被拼进回答气泡。
+            var contentType: String? = null
+            // 气泡只在首个事件时开一次(正常是 response 级 created);
+            // 若服务端没推 created,就在收到第一条 message/content 时补开,避免整轮回答无处显示
+            var bubbleCreated = false
             var line: String?
 
             while (currentCoroutineContext().isActive) {
                 line = reader.readLine()
                 if (line == null) break
+                if (!line.startsWith("data: ")) continue
 
-                // 回复数据处理，turn_usage(调用量)数据格式只有 2.0 版本支持
-                if (line.startsWith("data: ")) {
-                    val data = line.substring(6).trim()
-                    if (data.isNotEmpty()) {
-                        try {
-                            val response = gson.fromJson(data, ChatResponse::class.java)
-                            /* 2.0 版本的 turn_usage 调用量数据，解析后以事件抛出供 UI 展示，不写入数据库，
-                               具体格式参考 docs/qwenpaw/02 response.md ### 调用量返回 */
-                            if (response.type?.equals("turn_usage") == true) {
-                                val turnUsage = gson.fromJson(data, TurnUsageResponse::class.java)
-                                emit(SSEEvent.TurnUsage(turnUsage))
-                            } else if(response != null && response.status?.isNotEmpty() == true){
-                                val event = when (response.status) {
-                                    "created" -> SSEEvent.Created(response)
-                                    "in_progress" -> {
-                                        val text = mergeStreamText(streamed, extractStreamChunk(response))
-                                        SSEEvent.InProgress(response, text)
-                                    }
-                                    "completed" -> {
-                                        // response 级完成事件携带完整 output 时直接覆盖;
-                                        // message 级完成事件无 output(文本在顶层 content),保留已累积的流式文本
-                                        val fullText = extractText(response)
-                                        val text = fullText.ifEmpty { streamed.toString() }
-                                        streamed.setLength(0)
-                                        streamed.append(text)
-                                        SSEEvent.Completed(response, text)
-                                    }
-                                    "failed" -> {
-                                        val errorMsg = response.error?.message ?: "Unknown error"
-                                        SSEEvent.Error(errorMsg)
-                                    }
-                                    else -> SSEEvent.Unknown(response)
-                                }
-                                emit(event)
-                            } else {
-                                Log.d("empty response",data )
+                val data = line.substring(6).trim()
+                if (data.isEmpty()) continue
+
+                try {
+                    val response = gson.fromJson(data, ChatResponse::class.java) ?: continue
+                    /* 事件分派按 object 字段走,这是 AgentScope Runtime 2.0 的协议结构:
+                       - object=response 整体生命周期(created/in_progress/completed/failed)
+                       - object=message  一条消息开始(记录 type)或完成(带最终全文)
+                       - object=content  token 级增量,status 为 null,文本在顶层 text
+                       - type=turn_usage 调用量,格式只有 2.0 版本支持 */
+                    if (!bubbleCreated && (response.`object` == "message" || response.`object` == "content")) {
+                        bubbleCreated = true
+                        emit(SSEEvent.Created(response))
+                    }
+                    when {
+                        // ① 调用量(2.0),解析后以事件抛出供 UI 展示,不写入数据库
+                        //    格式参考 docs/qwenpaw/02 respose.md ### 调用量返回
+                        response.type == "turn_usage" -> {
+                            val turnUsage = gson.fromJson(data, TurnUsageResponse::class.java) ?: continue
+                            emit(SSEEvent.TurnUsage(turnUsage))
+                        }
+
+                        // ② token 级增量:逐字流式的真正载体。
+                        //    旧逻辑只认 status 非空的事件,这类事件 status=null 会被整条丢弃,
+                        //    结果整轮回答要等 response 级 completed 才一次性出现。
+                        response.`object` == "content" -> {
+                            if (contentType == "reasoning") continue  // 思考过程不进可见气泡
+                            val chunk = response.text.orEmpty()
+                            if (chunk.isNotEmpty()) {
+                                emit(SSEEvent.Delta(mergeStreamText(answer, chunk)))
                             }
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                            Log.e(this@SSEClient.javaClass.name,"SSEClient request",e)
-                            XCrashUtils.reportCaughtException(e)
-                            emit(SSEEvent.Error("Parse error: ${e.message}"))
+                        }
+
+                        // ③ message 级:声明新消息开始(记住类型),完成时携带该消息的最终全文
+                        response.`object` == "message" -> {
+                            contentType = response.type
+                            if (response.status == "completed" && contentType != "reasoning") {
+                                val full = extractContentText(response)
+                                if (full.isNotEmpty()) {
+                                    answer.setLength(0)
+                                    answer.append(full)
+                                    emit(SSEEvent.Completed(response, full))
+                                }
+                            }
+                        }
+
+                        // ④ response 级生命周期 + 兜底
+                        else -> when (response.status) {
+                            "created" -> if (!bubbleCreated) {
+                                bubbleCreated = true
+                                emit(SSEEvent.Created(response))
+                            }
+                            "in_progress" -> {
+                                val text = answer.toString()
+                                if (text.isNotEmpty()) emit(SSEEvent.InProgress(response, text))
+                            }
+                            "completed" -> {
+                                // response 级完成事件携带完整 output 时直接覆盖(含思考段与工具段);
+                                // 没有 output 时保留已累积的流式文本
+                                val text = extractText(response).ifEmpty { answer.toString() }
+                                answer.setLength(0)
+                                answer.append(text)
+                                emit(SSEEvent.Completed(response, text))
+                            }
+                            "failed" -> {
+                                emit(SSEEvent.Error(response.error?.message ?: "Unknown error"))
+                            }
+                            else -> emit(SSEEvent.Unknown(response))
                         }
                     }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    Log.e(this@SSEClient.javaClass.name,"SSEClient request",e)
+                    XCrashUtils.reportCaughtException(e)
+                    emit(SSEEvent.Error("Parse error: ${e.message}"))
                 }
             }
 
@@ -134,11 +174,13 @@ class SSEClient(
         }
     }.flowOn(Dispatchers.IO)
 
-    /** 提取完成事件 output 里的完整文本(response 级完成事件使用) */
+    /** 提取完成事件 output 里的完整文本(response 级完成事件使用),只取回答段,跳过思考段/工具段 */
     private fun extractText(response: ChatResponse): String {
         val sb = StringBuilder()
         if(response.output?.isNotEmpty() == true ){
             response.output.forEach { message ->
+                // output 里会同时含 reasoning 段与 message 段,思考过程不能进可见气泡
+                if (message.type == "reasoning") return@forEach
                 message.content?.forEach { content ->
                     if (content.type == "text") {
                         sb.append(content.text.orEmpty())
@@ -150,24 +192,16 @@ class SSEClient(
     }
 
     /**
-     * 提取流式事件携带的文本片段,兼容两种推送方式:
-     * - message 级事件(object=message):增量在顶层 content[].delta,text 为空
-     * - response 级事件(object=response):累积文本在 output[].content[].text
-     * 优先取 delta,取不到再取 text
+     * 提取 message 级事件(object=message)顶层 content[] 的最终全文。
+     * 该类事件的 content[].delta 为 false、text 才是完整文本,和不带 output 的 response 级事件同构。
      */
-    private fun extractStreamChunk(response: ChatResponse): String {
+    private fun extractContentText(response: ChatResponse): String {
         val sb = StringBuilder()
-        fun takeContents(contents: List<TextContent>?) {
-            contents?.forEach { content ->
-                if (content.type == "text") {
-                    val chunk = (content.delta as? String)?.takeIf { it.isNotEmpty() }
-                        ?: content.text.orEmpty()
-                    sb.append(chunk)
-                }
+        response.content?.forEach { content ->
+            if (content.type == "text") {
+                sb.append(content.text.orEmpty())
             }
         }
-        takeContents(response.content)
-        response.output?.forEach { takeContents(it.content) }
         return sb.toString()
     }
 
@@ -191,6 +225,13 @@ class SSEClient(
 
 sealed class SSEEvent {
     data class Created(val response: ChatResponse) : SSEEvent()
+
+    /**
+     * token 级增量(content 事件累计后的结果)。
+     * @param text 到目前为止的完整回答文本,直接覆盖气泡内容即可做打字机式刷新
+     */
+    data class Delta(val text: String) : SSEEvent()
+
     data class InProgress(val response: ChatResponse, val text: String) : SSEEvent()
     data class Completed(val response: ChatResponse, val text: String) : SSEEvent()
     data class TurnUsage(val usage: TurnUsageResponse) : SSEEvent()

@@ -58,19 +58,33 @@
             android:textSize="10sp" />
     </LinearLayout>
 
+    <!-- Agent 气泡上方的辅助字:等待首字期间以打字机轮播思考提示,不占用气泡内部 -->
+    <TextView
+        android:id="@+id/textViewAssistantThinking"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:textColor="@color/text_time"
+        android:textSize="12sp"
+        android:visibility="gone"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
     <!-- AI 气泡区:容器内按顺序渲染正文段与工具调用行(历史聚合);实时聊天仅显示 textViewAssistant -->
     <LinearLayout
         android:id="@+id/assistantContainer"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
         android:orientation="vertical"
         android:visibility="gone"
         app:layout_constrainedWidth="true"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintHorizontal_bias="0"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintWidth_max="320dp">
+        app:layout_constraintTop_toBottomOf="@id/textViewAssistantThinking"
+        app:layout_constraintWidth_max="320dp"
+        app:layout_goneMarginTop="0dp">
 
         <TextView
             android:id="@+id/textViewAssistant"
