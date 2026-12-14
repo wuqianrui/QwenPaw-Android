@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 审批面板的风险说明块(中危/低危/提示):中性浅灰底 + 14dp 圆角,与高危版同骨不同色 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/primary_color_light" />
+    <corners android:radius="14dp" />
+</shape>

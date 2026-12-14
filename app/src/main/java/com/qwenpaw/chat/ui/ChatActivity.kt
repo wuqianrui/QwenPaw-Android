@@ -1,13 +1,16 @@
 package com.qwenpaw.chat.ui
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
+import android.graphics.Rect
 import android.net.Uri
 import android.util.Log
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.TouchDelegate
 import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -32,8 +35,11 @@ import com.qwenpaw.chat.data.ChatRepository
 import com.qwenpaw.chat.model.ChatMessage
 import com.qwenpaw.chat.model.HistoryMessage
 import com.qwenpaw.chat.model.MessageSegment
+import com.qwenpaw.chat.model.ApprovalOutcome
+import com.qwenpaw.chat.model.PendingApproval
 import com.qwenpaw.chat.model.TurnUsageResponse
 import com.qwenpaw.chat.network.AgentService
+import com.qwenpaw.chat.network.ApprovalService
 import com.qwenpaw.chat.network.AuthService
 import com.qwenpaw.chat.network.ModelService
 import com.qwenpaw.chat.network.SSEEvent
@@ -89,6 +95,7 @@ class ChatActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var toolbar: Toolbar
     private lateinit var imageViewToolbarModel: ImageView
+    private lateinit var toolbarModelContainer: FrameLayout
     // 多媒体模型眼睛角标(支持图片输入时显示)
     private lateinit var imageViewEyeBadge: ImageView
 
@@ -98,6 +105,15 @@ class ChatActivity : AppCompatActivity() {
     private lateinit var authService: AuthService
 
     private var chatJob: Job? = null
+
+    // ---------------- 审批(审计) ----------------
+    // 工具调用命中 ToolGuard 规则时服务端会建 PendingApproval 并阻塞 Agent(默认 300s)，
+    // 客户端在这段窗口里轮询 push-messages，弹出审计面板让用户裁决(docs/qwenpaw/09 approval api.md)
+    private var approvalService: ApprovalService? = null
+    private var approvalWatcher: ApprovalWatcher? = null
+    private var approvalDialog: Dialog? = null
+    // 正在展示(或正在提交)的 request_id：轮询到同一条时不重复弹面板，提交失败后再放开重试
+    private var approvalPendingId: String? = null
 
     // ---------------- 打字机外壳 ----------------
     // 服务端虽然逐字推流,但网络层会把事件攒成 100~500ms 一批到达(实测 109 次刷新集中在 1.1s 内,
@@ -189,6 +205,7 @@ class ChatActivity : AppCompatActivity() {
     private fun initViews() {
         toolbar = findViewById(R.id.toolbar)
         imageViewToolbarModel = findViewById(R.id.imageViewToolbarModel)
+        toolbarModelContainer = findViewById(R.id.toolbarModelContainer)
         imageViewEyeBadge = findViewById(R.id.imageViewEyeBadge)
         aiFaceView = findViewById<AIFaceView>(R.id.ai_face)
         recyclerView = findViewById(R.id.recyclerViewMessages)
@@ -203,6 +220,17 @@ class ChatActivity : AppCompatActivity() {
             text ->
             refreshEditState()
         })
+
+        // 模型按钮的视觉直径只有 32dp,手指不容易点中。用 TouchDelegate 把命中区域
+        // 向外扩 6dp(合计 44dp),视觉圆完全不变,只有可点范围变大。
+        // 必须 post:布局完成前 getHitRect 拿到的是 0 尺寸。
+        val touchSlop = (6 * resources.displayMetrics.density).toInt()
+        toolbar.post {
+            val hitRect = Rect()
+            toolbarModelContainer.getHitRect(hitRect)
+            hitRect.inset(-touchSlop, -touchSlop)
+            toolbar.touchDelegate = TouchDelegate(hitRect, toolbarModelContainer)
+        }
     }
 
     private fun setupToolbar() {
@@ -375,6 +403,13 @@ class ChatActivity : AppCompatActivity() {
         agentService = AgentService(baseUrl, token)
         uploadService = UploadService(baseUrl, token)
         modelService = ModelService(baseUrl, token)
+        approvalService = ApprovalService(baseUrl, token)
+        approvalWatcher = ApprovalWatcher(
+            service = approvalService!!,
+            sessionId = sessionId,
+            scope = lifecycleScope,
+            onPending = { pending -> onApprovalPending(pending) }
+        )
         repository = ChatRepository(
             baseUrl = baseUrl,
             agentId = agentId,
@@ -385,6 +420,8 @@ class ChatActivity : AppCompatActivity() {
         setupClickListeners()
         loadCurrentModelIcon()
         loadMessages()
+        // 进入会话先查一次：上一次退出时可能还挂着一条没裁决的审批(服务端内存态 300s 内有效)
+        approvalWatcher?.checkOnce()
     }
 
     private fun setupRecyclerView(context: Context) {
@@ -416,8 +453,10 @@ class ChatActivity : AppCompatActivity() {
                 sendMessage(message)
             }
         }
-        // 点击模型图标切换当前 agent 的激活模型,成功后同步图标与眼睛角标/附件按钮
-        imageViewToolbarModel.setOnClickListener {
+        // 点击模型图标切换当前 agent 的激活模型,成功后同步图标与眼睛角标/附件按钮。
+        // 监听挂在容器上而不是 ImageView 上:容器是 TouchDelegate 的命中目标,
+        // 这样圆外扩出来的那圈热区也能触发(见 initViews 里的 touchDelegate)
+        toolbarModelContainer.setOnClickListener {
             ModelSwitchDialog.show(this, agentId) { providerId, model ->
                 imageViewToolbarModel.setImageResource(
                     ModelIcons.of(providerId, model.name ?: model.id)
@@ -764,6 +803,9 @@ class ChatActivity : AppCompatActivity() {
         )
         recyclerView.scrollToPosition(adapter.itemCount - 1)
 
+        // 本轮开始即有工具被拦截的可能：先开轮询，别等用户看到回答才知道要审批
+        approvalWatcher?.start()
+
         chatJob = lifecycleScope.launch {
             repository.sendMessage(message, imageUrl)
                 .catch { e ->
@@ -776,6 +818,8 @@ class ChatActivity : AppCompatActivity() {
                     stopThinkingHint()
                     isChatState.value = false
                     botState.value = BotEmotion.HAPPY
+                    // Agent 不再阻塞，pending 也就不会再变多
+                    approvalWatcher?.stop()
                 }
                 // 事件 → UI 的映射关系：
                 //   Created   → 先立一个空气泡，并在气泡上方开始轮播思考提示语
@@ -907,6 +951,88 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------- 审计(审批) ----------------
+
+    /**
+     * 轮询到本会话的待审批：弹出审计面板。
+     * 同一 request_id 正在展示或正在提交时不重复弹，否则 2.5s 一次轮询会把面板反复顶掉。
+     */
+    private fun onApprovalPending(pending: PendingApproval) {
+        val requestId = pending.request_id?.takeIf { it.isNotBlank() } ?: return
+        // 页面正在退出时不再弹，避免窗口泄漏
+        if (isFinishing || isDestroyed) return
+        if (approvalPendingId == requestId) return
+
+        approvalPendingId = requestId
+        // 面板期间把气泡上方提示语换成「等待授权」，别一直转「思考中」
+        setApprovalHint(pending.displayToolName)
+
+        approvalDialog = ApprovalPanel.show(
+            activity = this,
+            pending = pending,
+            onDecision = { allow -> submitApproval(pending, allow) },
+            onDismiss = { timedOut ->
+                approvalDialog = null
+                // 超时：服务端已按 timed out 处理，记入已处理，避免下一轮轮询再弹一次
+                if (timedOut) approvalWatcher?.markHandled(requestId)
+                // 其它关闭（裁决/页面销毁）：放开这一条，若服务端仍视作 pending 下一轮会再弹
+                if (approvalPendingId == requestId) approvalPendingId = null
+            }
+        )
+        if (approvalDialog == null) {
+            approvalPendingId = null
+            resumeThinkingHint()
+        }
+    }
+
+    /**
+     * 提交裁决。session_id 必须回填 pending 的 **root_session_id**（传 session_id 会 403），
+     * 提交成功后把 request_id 记入已处理集合，后续轮询不再弹。
+     */
+    private fun submitApproval(pending: PendingApproval, allow: Boolean) {
+        val requestId = pending.request_id?.takeIf { it.isNotBlank() } ?: return
+        val service = approvalService ?: return
+        // 提交期间锁住这一条，避免 2.5s 后的轮询把同一请求又弹出来
+        approvalPendingId = requestId
+        val rootSessionId = pending.root_session_id?.takeIf { it.isNotBlank() } ?: sessionId
+
+        lifecycleScope.launch {
+            val result = if (allow) {
+                // scope 固定 exact：只放行本次字面目标，similar 等于给工具开白名单，不在 App 里提供
+                service.approve(requestId, rootSessionId)
+            } else {
+                service.deny(requestId, rootSessionId, "用户在 App 中拒绝")
+            }
+            result.onSuccess { outcome ->
+                approvalWatcher?.markHandled(requestId)
+                approvalPendingId = null
+                val tip = when (outcome) {
+                    is ApprovalOutcome.Applied ->
+                        if (allow) "已允许「${pending.displayToolName}」执行" else "已拒绝「${pending.displayToolName}」"
+                    is ApprovalOutcome.AlreadyResolved -> "该审批已失效或已处理"
+                }
+                Toast.makeText(this@ChatActivity, tip, Toast.LENGTH_SHORT).show()
+                resumeThinkingHint()
+            }.onFailure { e ->
+                // 提交失败不标记完成：放开这一条，下一轮轮询把面板再弹出来让用户重试
+                approvalPendingId = null
+                showError("审批提交失败: ${e.message}")
+            }
+        }
+    }
+
+    /** 面板展示期间：停掉「思考中」轮播，改显示等待授权（沿用气泡上方辅助字） */
+    private fun setApprovalHint(toolName: String) {
+        thinkingJob?.cancel()
+        thinkingJob = null
+        showHint("🛂 等待你授权「$toolName」执行...")
+    }
+
+    /** 裁决完成、Agent 继续运行：恢复思考提示语轮播 */
+    private fun resumeThinkingHint() {
+        if (chatJob?.isActive == true) startThinkingHint()
+    }
+
     /** 格式化 turn_usage 调用量，例如: MiniMax-M3 · 输入 27752 / 输出 31 / 共 27783 tokens · 上下文 25.0% */
     private fun formatTurnUsage(response: TurnUsageResponse): String {
         val sb = StringBuilder()
@@ -942,6 +1068,10 @@ class ChatActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         chatJob?.cancel()
+        // 停止审批轮询并关掉面板，否则协程会持有已销毁的 Activity
+        approvalWatcher?.stop()
+        approvalDialog?.dismiss()
+        approvalDialog = null
         // 防泄漏：回调持有 Activity 引用
         aiFaceView.destroyView()
     }

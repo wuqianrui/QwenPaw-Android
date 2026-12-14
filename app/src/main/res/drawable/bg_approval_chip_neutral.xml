@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 审批面板的中/低危徽标底:中性浅灰,与危险级的浅红区分 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/primary_color_light" />
+    <corners android:radius="6dp" />
+</shape>

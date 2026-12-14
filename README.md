@@ -2,9 +2,21 @@
 
 基于 QwenPaw RESTful API 的 Android 原生聊天应用，使用 Kotlin 开发，支持 SSE 流式响应。
 
-当前版本：**v1.1**（versionCode 2）
+当前版本：**v1.2**（versionCode 3）
 
 ## 更新要点
+
+### v1.2 · 2026-12-07
+
+- **新增审计（审批）面板**：对话进行中轮询 `GET /api/console/push-messages`，一旦 Agent 的工具调用命中 ToolGuard 规则、服务端建了 `PendingApproval`（内存态 300s），App 立即弹出面板，由用户选择 **允许** / **拒绝**，并回填 `POST /api/approval/approve|deny`。
+- **面板信息完整**：工具名 + 危险等级徽标（严重/高危/中危/低危/提示）+ 命中的规则（`findings_summary`）+ 本次目标（`tool_params` 原文，等宽字体、点击看全文可复制）+ 剩余时间倒计时（归零自动收起）。
+- **只放行本次**：`scope` 固定 `exact`，不提供 `similar`（那等于把该工具的同类命令加入白名单，绕过后续审批）。
+- **裁决期间不打扰也不失联**：气泡上方提示语切换为 `🛂 等待你授权「Bash」执行...`；面板不可点外部或返回键关闭，避免误触后 Agent 干等到 300s 超时。
+- **面板是整屏模态的**：窗口铺满、根布局是个 `clickable` 的全屏容器，落在卡片外的点击/滑动一律被本窗口吃掉，不会穿透到下面的聊天列表（`AlertDialog` + `WRAP_CONTENT` 窗口做不到这点）。
+- **关键执行块不截断**：深色终端块封顶 190dp，内容超出就在块内上下滑动，标题右侧显示 `共 N 行`——审批里被省略号盖掉的往往正是末尾那句危险命令。
+- **404/409 一律视为已完成**：pending 只在服务端内存，重复提交同一条 `request_id` 返回 404 而非 409，客户端不重试。
+
+> 详细的接口行为、状态机与验证过程见 [2026-12-07 开发记录](docs/dev-record/log-20261207.md)。
 
 ### v1.1 · 2026-12-02
 
@@ -76,6 +88,7 @@ app/
 - ✅ 消息时间戳显示
 - ✅ 用户可配置服务器地址
 - ✅ 错误处理和提示
+- ✅ 工具调用审计面板（命中安全规则时由用户 允许 / 拒绝）
 
 ## 使用说明
 
@@ -121,6 +134,9 @@ app/
 |------|------|------|
 | `/api/auth/login` | POST | 用户登录 |
 | `/api/console/chat` | POST | 发送聊天消息 (SSE) |
+| `/api/console/push-messages` | GET | 轮询待审批工具调用（审计面板数据源） |
+| `/api/approval/approve` | POST | 允许执行（`session_id` 必须是 `root_session_id`） |
+| `/api/approval/deny` | POST | 拒绝执行（`reason` 会回传 Agent） |
 
 ### 请求认证
 

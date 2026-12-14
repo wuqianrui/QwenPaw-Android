@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  审批面板的卡片背景:白色 18dp 圆角。
+
+  注意:这里只负责"卡片长什么样",不再像早先那样用 <inset> 兼任屏幕边距。
+  边距现在由布局里卡片的 margin 承担 —— 因为面板的窗口已经改成整屏(根布局是
+  match_parent 的 FrameLayout),用 inset 背景就会让可触区域只覆盖卡片本身,
+  卡片外的暗区触摸会落到下层 Activity 上(点一下下面的工具调用详情就弹出来了)。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/bg_card" />
+    <corners android:radius="18dp" />
+</shape>

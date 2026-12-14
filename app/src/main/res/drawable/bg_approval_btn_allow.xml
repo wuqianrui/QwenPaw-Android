@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  审批面板「允许」按钮:近黑渐变胶囊,与登录页 bg_login_button 同一套主操作语言。
+  危险操作的主确认必须够重,所以给实底;拒绝侧用描边,形成明确主次。
+-->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33FFFFFF">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="0"
+                android:startColor="@color/primary_color"
+                android:endColor="@color/primary_color_deep" />
+            <corners android:radius="19dp" />
+        </shape>
+    </item>
+</ripple>

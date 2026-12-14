@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  审批面板的参数框:深色终端块(近黑底 + 12dp 圆角)。
+  白卡片上最"重"的应该是要被执行的那段命令,浅底 + 1dp 描边压不住它;
+  深底 + 浅色等宽字,跟真终端窗口同一个观感,也给危险命令应有的那份压迫感。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/bg_terminal" />
+    <corners android:radius="12dp" />
+</shape>

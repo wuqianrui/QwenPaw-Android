@@ -1,0 +1,272 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  审计(审批)面板:工具调用命中 ToolGuard 规则时弹出,由用户裁决 允许 / 拒绝。
+
+  结构上分两层(这层是"触摸"相关,别随手改回单层):
+    - 根 FrameLayout 铺满整屏,clickable + focusable —— 它把落在卡片外的手势全部吃掉。
+      早先窗口只有 WRAP_CONTENT 高、背景是 inset 圆角,卡片外的暗区属于其它窗口/无主区域,
+      点一下会把事件交给下层 Activity(聊天列表里的工具详情行、头像预览、长按菜单都在那儿)。
+    - 卡片是它的子 View,靠 margin 24dp 收宽度,靠 bg_approval_card 出圆角。
+
+  信息层级(从重到轻):
+    1. 头部  46dp 工具图标 + 工具名 + 等级徽标 —— 先回答"什么东西要干什么",高危时图标底转淡红
+    2. 风险块 一句人话结论 + 规则原文降级为旁注 —— 原文是给开发看的 English log,不能当正文
+    3. 关键执行 深色终端块,超长不截断、块内滚动,点击看全文
+    4. 计时  剩余时间常态 12sp text_secondary,最后 60s 转红加粗
+    5. 操作  拒绝(描边胶囊) / 允许(近黑渐变胶囊),靠右收窄
+
+  按钮由布局自带,不再用 AlertDialog 的默认文字按钮 —— 默认按钮同权重、无主次,系统弹窗感太重。
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/rootApprovalDialog"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/transparent"
+    android:clickable="true"
+    android:focusable="true">
+
+    <LinearLayout
+        android:id="@+id/cardApprovalDialog"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_marginStart="24dp"
+        android:layout_marginEnd="24dp"
+        android:background="@drawable/bg_approval_card"
+        android:orientation="vertical"
+        android:paddingStart="22dp"
+        android:paddingTop="24dp"
+        android:paddingEnd="22dp"
+        android:paddingBottom="20dp">
+
+        <!-- 头部:工具图标 + 工具名 + 危险等级徽标 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <FrameLayout
+                android:id="@+id/frameApprovalToolIcon"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_approval_tool_icon">
+
+                <ImageView
+                    android:id="@+id/imageViewApprovalToolIcon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:padding="12dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_tool_terminal"
+                    app:tint="@color/text_primary" />
+            </FrameLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="14dp"
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/textViewApprovalTool"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="@color/text_primary"
+                    android:textSize="17sp"
+                    android:textStyle="bold"
+                    tools:text="Bash" />
+
+                <TextView
+                    android:id="@+id/textViewApprovalSeverity"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="9dp"
+                    android:background="@drawable/bg_approval_chip"
+                    android:paddingStart="7dp"
+                    android:paddingTop="2dp"
+                    android:paddingEnd="7dp"
+                    android:paddingBottom="2dp"
+                    android:textColor="@color/color_danger"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    tools:text="高危" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 风险说明:一句结论 + 规则原文(旁注);左竖条单独成 View,避免与块圆角错位 -->
+        <LinearLayout
+            android:id="@+id/layoutApprovalNotice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:background="@drawable/bg_approval_notice"
+            android:orientation="horizontal">
+
+            <View
+                android:id="@+id/viewApprovalNoticeBar"
+                android:layout_width="3dp"
+                android:layout_height="match_parent"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_approval_bar_danger" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:paddingStart="13dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="12dp">
+
+                <TextView
+                    android:id="@+id/textViewApprovalRisk"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:lineSpacingExtra="3dp"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13sp"
+                    tools:text="高危操作，执行后可能无法还原" />
+
+                <TextView
+                    android:id="@+id/textViewApprovalFindings"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:lineSpacingExtra="3dp"
+                    android:textColor="@color/text_hint"
+                    android:textSize="12sp"
+                    tools:text="规则：Shell command contains 'rm' which may cause data loss" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!--
+          关键执行:深色终端块,内容超长时不截断,改为固定高度内部滚动 ——
+          审批场景里"看不见的那半句命令"才是真正危险的部分,绝不能靠省略号盖掉。
+        -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:baselineAligned="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.04"
+                android:text="关键执行"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/textViewApprovalLines"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:textColor="@color/text_hint"
+                android:textSize="11sp"
+                android:visibility="gone"
+                tools:text="共 24 行"
+                tools:visibility="visible" />
+        </LinearLayout>
+
+        <ScrollView
+            android:id="@+id/scrollApprovalTarget"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_approval_code"
+            android:fadeScrollbars="false"
+            android:paddingStart="14dp"
+            android:paddingTop="12dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="12dp"
+            android:scrollbarStyle="insideOverlay"
+            android:scrollbars="vertical">
+
+            <TextView
+                android:id="@+id/textViewApprovalTarget"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:lineSpacingExtra="4dp"
+                android:textColor="@color/text_terminal"
+                android:textIsSelectable="false"
+                android:textSize="12sp"
+                tools:text="command: rm -rf /tmp/build" />
+        </ScrollView>
+
+        <!-- 内容超出可视区时的提示:说清「可以滑、可以点」,不再重复行数(行数已在标题右侧) -->
+        <TextView
+            android:id="@+id/textViewApprovalMore"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
+            android:visibility="gone"
+            tools:text="可上下滑动查看全部 · 点击查看全文" />
+
+        <!-- 剩余时间:超时后服务端自动按超时处理,Agent 会收到 timed out -->
+        <TextView
+            android:id="@+id/textViewApprovalCountdown"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
+            tools:text="剩余 4:32 未处理将自动超时" />
+
+        <!-- 操作区:拒绝(描边) / 允许(实底近黑),靠右收窄,不做满宽 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="end"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/buttonApprovalDeny"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:background="@drawable/bg_approval_btn_deny"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:minWidth="84dp"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:text="拒绝"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/buttonApprovalAllow"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_approval_btn_allow"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:minWidth="84dp"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:text="允许"
+                android:textColor="@android:color/white"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

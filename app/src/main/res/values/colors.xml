@@ -33,6 +33,11 @@
     <!-- 功能色 -->
     <color name="color_danger">#F04438</color>
 
+    <!-- 终端/代码块:深底浅字,让命令原文在白色卡片上"跳出来" -->
+    <color name="bg_terminal">#1E2228</color>
+    <color name="text_terminal">#E9EBEF</color>
+    <color name="text_terminal_dim">#8B929E</color>
+
     <!-- 系统色板(iOS System Colors 语义色)
          red 高警示/强识别 · orange 温暖/活跃 · yellow 明亮/提醒 · green 自然/通过
          teal 清爽/科技感 · blue 默认/信任 · purple 创意/个性 · pink 柔和/点缀 -->

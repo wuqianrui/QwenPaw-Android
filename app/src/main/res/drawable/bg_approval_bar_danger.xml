@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 风险说明块左侧竖条(危险):3dp 宽、上下内缩、2dp 小圆角,像引文条而不是画了道硬边框 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/color_danger" />
+    <corners android:radius="2dp" />
+</shape>

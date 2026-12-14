@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 审批面板的工具图标底:浅灰圆角方块,与工具栏模型圆/会话头像的"淡底 + 深图标"语言一致 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/primary_color_light" />
+    <corners android:radius="14dp" />
+</shape>

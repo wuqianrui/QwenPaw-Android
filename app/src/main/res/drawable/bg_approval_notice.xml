@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 审批面板的风险说明块(高危/严重):极浅危险色底 + 14dp 圆角。左侧竖条由布局里的 View 承担 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#FFF7F6" />
+    <corners android:radius="14dp" />
+</shape>
