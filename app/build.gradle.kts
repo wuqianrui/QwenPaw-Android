@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -7,6 +9,23 @@ plugins {
 configurations.all {
     exclude(group = "org.jetbrains", module = "annotations-java5")
 }
+
+// release 签名：keystore 与口令都不入库(local.properties / *.jks 均在 .gitignore 里)。
+// 换机器时只需在 local.properties 补 4 个键并把 keystore 放到工程根目录，
+// 缺任意一项就跳过签名(release 包会退化为 unsigned，不会静默用 debug 签名)。
+// 注意：这里必须用 import 进来的 Properties，写成 java.util.Properties 会解析到
+// android{} 里的 `java` 扩展(JavaPluginExtension)，报 Unresolved reference: util
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val releaseStore: File? = keystoreProps.getProperty("STORE_FILE_NAME")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.file(it) }
+    ?.takeIf { it.exists() }
+val releaseAlias: String? = keystoreProps.getProperty("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseStorePwd: String? = keystoreProps.getProperty("STORE_PWD")?.takeIf { it.isNotBlank() }
+val releaseKeyPwd: String? = keystoreProps.getProperty("KEY_PWD")?.takeIf { it.isNotBlank() } ?: releaseStorePwd
 
 android {
     namespace = "com.qwenpaw.chat"
@@ -20,6 +39,17 @@ android {
         versionName = "1.3"
     }
 
+    signingConfigs {
+        if (releaseStore != null && releaseAlias != null && releaseStorePwd != null) {
+            create("release") {
+                storeFile = releaseStore
+                storePassword = releaseStorePwd
+                keyAlias = releaseAlias
+                keyPassword = releaseKeyPwd
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -27,6 +57,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 

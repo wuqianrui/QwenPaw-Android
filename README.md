@@ -2,9 +2,15 @@
 
 基于 QwenPaw RESTful API 的 Android 原生聊天应用，使用 Kotlin 开发，支持 SSE 流式响应。
 
-当前版本：**v1.2**（versionCode 3）
+当前版本：**v1.3**（versionCode 4）
 
 ## 更新要点
+
+### v1.3 · 2026-12-14
+
+- **release 签名接入**：`app/build.gradle.kts` 从 `local.properties` 读取 `STORE_FILE_NAME` / `KEY_ALIAS` / `STORE_PWD` / `KEY_PWD`，`assembleRelease` 产出的 `app-release.apk` 已用正式证书（`CN=Wu`，SHA-256 `07c7a41f…7dc7`）签名，不再是 unsigned。
+- **凭据不入库**：keystore 放工程根目录、口令放 `local.properties`，两者都被 `.gitignore` 排除；缺任一项时自动跳过签名（`app-release-unsigned.apk`），不会静默退回 debug 签名。
+- **构建注记**：本机 AGP 8.5 + 配置缓存组合下 `assembleRelease` 会先撞 `generateReleaseLintModel` 的配置缓存序列化错误，且该任务的依赖未离线缓存；用 `--no-configuration-cache -x generateReleaseLintModel` 可正常出包。
 
 ### v1.2 · 2026-12-07
 
@@ -103,6 +109,32 @@ app/
 1. 克隆项目后，用 Android Studio 打开 `paw-app` 目录
 2. 等待 Gradle 同步完成
 3. 点击 Run 按钮安装到设备
+
+### 打 release 包（需要本机签名材料）
+
+keystore 与口令都不入库，缺了也能编译但只会得到 unsigned 包：
+
+1. 把 keystore 放到工程根目录（默认 `mark.keystore.jks`）
+2. 在 `local.properties` 补 4 个键：
+   ```properties
+   STORE_FILE_NAME=mark.keystore.jks
+   KEY_ALIAS=mark
+   STORE_PWD=<storePassword>
+   KEY_PWD=<keyPassword>
+   ```
+3. 构建（本机 AGP 8.5 + 配置缓存需绕开 lint 模型任务，见 v1.3 注记）：
+   ```bash
+   JAVA_HOME=<JDK17> ./gradlew :app:assembleRelease --no-configuration-cache \
+       -x generateReleaseLintModel -x lintVitalRelease
+   # 产物 app/build/outputs/apk/release/app-release.apk
+   ```
+4. 校验签名：
+   ```bash
+   apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+   # 期望 Signer #1 certificate DN: CN=Wu
+   ```
+
+> 签名一经正式发布就不能更换：换 key 必须先卸载旧包，而卸载会清掉 `/data/data/com.qwenpaw.chat`（服务器地址等配置都在 `shared_prefs/qwenpaw_prefs.xml`）。
 
 ### 首次使用
 
