@@ -2,9 +2,16 @@
 
 基于 QwenPaw RESTful API 的 Android 原生聊天应用，使用 Kotlin 开发，支持 SSE 流式响应。
 
-当前版本：**v1.4**（versionCode 5）
+当前版本：**v1.5**（versionCode 6）
 
 ## 更新要点
+
+### v1.5 · 2026-12-14
+
+- **修复审批面板不震动（真机实测）**：v1.4 的振动调了、权限也有、系统日志里也是 `finished`，但马达不动。根因是单参 `vibrate(effect)` 被系统按 `USAGE_TOUCH` 处理，而机器上 `haptic_feedback_enabled=0`（触感反馈关闭）、触感通道振幅 `0.0`，于是整条振动被降级到不可感知。
+- **改走通知通道**：显式传 `AudioAttributes(USAGE_NOTIFICATION)`，绕开触感门控，照常受「振动强度 / 勿扰」策略约束，语义也符合「审批是通知级提醒」。
+- **波形加长**：`[0, 220, 130, 320]` 满振幅两段渐强（697ms），替换原来 90/90/170ms 三段短脉冲——后者在 OPPO 线性马达上会被感知成轻微顿感。
+- 实测记录：`usage: NOTIFICATION | audioUsage=USAGE_NOTIFICATION | scale: 1800`，`played: 220ms(1.00) / 130ms(0.00) / 320ms(1.00)`。
 
 ### v1.4 · 2026-12-14
 

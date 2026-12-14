@@ -3,6 +3,7 @@ package com.qwenpaw.chat.util
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.os.Build
 import android.os.VibrationEffect
@@ -22,8 +23,34 @@ import androidx.core.content.ContextCompat
  */
 object HapticAlert {
 
-    /** 两短一长：[静止, 震, 停, 震, 停, 震]，总长约 0.5s——够引起注意，又不会像来电一样吓人 */
-    private val APPROVAL_PATTERN = longArrayOf(0, 90, 110, 90, 110, 170)
+    /**
+     * 两段渐强：[静止, 震, 停, 震]，有效震动 540ms。
+     *
+     * 原来用的三段 90/90/170ms 在 OPPO 这类线性马达上太短，几段短促脉冲会被感知成
+     * 「一下轻微的顿感」而不是提醒；加长到两段 220ms + 320ms 才能在口袋里被察觉。
+     */
+    private val APPROVAL_TIMINGS = longArrayOf(0, 220, 130, 320)
+
+    /** 满振幅（1..255）。不写 DEFAULT_AMPLITUDE：那条路会把力度交给「触感强度」设置，见下方 usage 说明 */
+    private val APPROVAL_AMPLITUDES = intArrayOf(0, 255, 0, 255)
+
+    /**
+     * **必须指定 usage**，这是这个类唯一容易踩的坑。
+     *
+     * 单参 `vibrate(effect)` 会让系统按 `USAGE_TOUCH`（触感）处理，而 Android 对触感有一道
+     * 门控：`Settings.System.HAPTIC_FEEDBACK_ENABLED == 0` 时整条振动被降级甚至丢弃。
+     * 实测机器上该开关就是 0（`haptic_feedback_enabled=0`，触感通道振幅 `0.0`），
+     * 结果 dumpsys 里能看到 `finished / usage: TOUCH` 但马达不动——代码没错、权限也没错，
+     * 就是走错了通道。
+     *
+     * 审批本该是「通知」级别：走 USAGE_NOTIFICATION 既绕开触感门控，又照常受
+     * 「铃声音量振动强度」缩放和勿扰策略约束，语义也对。
+     */
+    private fun notificationAttributes(): AudioAttributes =
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
 
     /**
      * 弹审批面板时震一下。优先级低：没权限、没马达、ROM 限制导致失败都不该影响面板本身，
@@ -35,13 +62,13 @@ object HapticAlert {
         if (!vibrator.hasVibrator()) return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                // DEFAULT_AMPLITUDE = 跟随系统「震动强度」设置，不自己定死力度
                 vibrator.vibrate(
-                    VibrationEffect.createWaveform(APPROVAL_PATTERN, VibrationEffect.DEFAULT_AMPLITUDE)
+                    VibrationEffect.createWaveform(APPROVAL_TIMINGS, APPROVAL_AMPLITUDES, -1),
+                    notificationAttributes()
                 )
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(APPROVAL_PATTERN, -1)
+                vibrator.vibrate(APPROVAL_TIMINGS, -1)
             }
         }
     }
