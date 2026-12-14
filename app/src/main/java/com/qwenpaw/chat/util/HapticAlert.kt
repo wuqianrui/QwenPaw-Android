@@ -24,17 +24,19 @@ import androidx.core.content.ContextCompat
 object HapticAlert {
 
     /**
-     * 两段渐强：[静止, 震, 停, 震]，有效震动 1.35s。
+     * 四连震：[震, 停, 震, 停, 震, 停, 震] × 720ms/240ms，总时长 3600ms，有效震动 2.88s。
      *
      * 长度是实测调出来的，不是估算：用「800ms 震 + 200ms 停」在主页面连震 60s，
-     * 用户体感「强烈感受到」；而原来 220/320ms 的两段在面板上被形容成「没有振动」。
-     * 所以每段拉到 600/750ms —— 接近被确认有效的 800ms 量级，总时长仍控制在 1.5s 内，
-     * 不至于像来电那样烦人。
+     * 用户体感「强烈感受到」；220/320ms 的两段在面板上则被形容成「没有振动」。
+     *
+     * 为什么是脉冲串而不是把两段简单拉长到 1.7s：单段超过 1.5s 后体感上等同「一直嗡嗡响」，
+     * 听不出节奏也听不出结束；720/240 的节拍单段仍落在被确认有效的 800ms 量级，
+     * 四拍累计够长（口袋/包里也能感知），又保留了「有事件发生」的节奏感。
      */
-    private val APPROVAL_TIMINGS = longArrayOf(0, 600, 180, 750)
+    private val APPROVAL_TIMINGS = longArrayOf(0, 720, 240, 720, 240, 720, 240, 720)
 
     /** 满振幅（1..255）。不写 DEFAULT_AMPLITUDE：那条路会把力度交给「触感强度」设置，见下方 usage 说明 */
-    private val APPROVAL_AMPLITUDES = intArrayOf(0, 255, 0, 255)
+    private val APPROVAL_AMPLITUDES = intArrayOf(0, 255, 0, 255, 0, 255, 0, 255)
 
     /**
      * **必须指定 usage**，这是这个类唯一容易踩的坑。
