@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  模型切换按钮的「毛玻璃」圆形底（铺满 26dp 的按钮）：
+  - 0.9 透明度奶白(#E6FFFFFF = alpha 230/255 ≈ 0.902)
+  - 叠加一层从中心到边缘的径向高光,模拟磨砂玻璃的漫射感(纯色圆片会显得扁平)
+  - 不加描边:白底工具栏上一圈深色细边会显成硬线条,圆的存在感交给阴影与高光过渡
+  - 不用 <inset> 收边:InsetDrawable 会把 inset 当成 padding 反传给宿主 View,
+    导致子 View 的可用区域被二次压缩(实测 44dp 容器里 match_parent 的图标只剩 8dp)。
+    圆就是按钮本身的大小(26dp),图形 18dp 居中
+
+  说明:Android 没有 iOS 那种「模糊背后内容」的视图级 API(只有 API31+ 的 RenderEffect,
+  它模糊的是视图自身内容,不是背景)。因此这里用半透明白 + 高光做等效观感。
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#E6FFFFFF" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="oval">
+            <gradient
+                android:centerX="0.35"
+                android:centerY="0.3"
+                android:endColor="#00FFFFFF"
+                android:gradientRadius="60%p"
+                android:startColor="#40FFFFFF"
+                android:type="radial" />
+        </shape>
+    </item>
+</layer-list>

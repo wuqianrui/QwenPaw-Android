@@ -1,6 +1,7 @@
 package com.qwenpaw.chat.network
 
 import com.google.gson.Gson
+import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import xcrash.XCrash
@@ -34,7 +35,14 @@ class AuthService {
                 connection.connectTimeout = 10000
                 connection.readTimeout = 10000
 
-                val requestBody = "{\"username\":\"$username\",\"password\":\"$password\",\"expires_in\":0}"
+                // 用 Gson 构造 JSON:用户名/密码里可能含双引号、反斜杠、换行、控制字符,
+                // 手工字符串拼接过不了这些字符(密码含 " 时整个 JSON 会变成非法结构),
+                // 交给序列化器统一做转义
+                val requestBody = JsonObject().apply {
+                    addProperty("username", username)
+                    addProperty("password", password)
+                    addProperty("expires_in", 0)
+                }.toString()
 
                 val outputStream = connection.outputStream
                 val writer = OutputStreamWriter(outputStream, "UTF-8")

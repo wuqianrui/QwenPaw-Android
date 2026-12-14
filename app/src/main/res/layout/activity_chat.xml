@@ -21,33 +21,40 @@
         app:titleTextColor="@color/text_primary" />
 
     <!-- 当前模型图标:按当前 agent 的 active_model 匹配(见 ModelIcons),点击弹出切换模型弹窗;
-         支持图片输入的模型(supports_image)右下角叠加小眼睛角标 -->
+         支持图片输入的模型(supports_image)右下角叠加小眼睛角标。
+         视觉圆 32dp(48 → 40 → 26 → 32,按图形 24dp + 4dp 边距定),背景铺满按钮本身,见 bg_model_switch_glass;
+         因为工具栏本身是纯白,半透明白圆在白底上是隐形的,所以用 2dp elevation 的柔和阴影交代边缘。
+         32dp 对触摸仍偏小,点击热区在 ChatActivity 里用 TouchDelegate 向外扩到 44dp(视觉不变) -->
     <FrameLayout
         android:id="@+id/toolbarModelContainer"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
         android:layout_marginEnd="4dp"
-        android:background="?attr/selectableItemBackgroundBorderless"
+        android:background="@drawable/bg_model_switch_glass"
         android:contentDescription="切换模型"
+        android:elevation="2dp"
+        android:foreground="?attr/selectableItemBackgroundBorderless"
         app:layout_constraintBottom_toBottomOf="@id/toolbar"
         app:layout_constraintEnd_toEndOf="@id/toolbar"
         app:layout_constraintTop_toTopOf="@id/toolbar">
 
+        <!-- 32dp 圆内留 6dp 内边距 = 24dp 图形 -->
         <ImageView
             android:id="@+id/imageViewToolbarModel"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:padding="12dp"
+            android:padding="6dp"
+            tools:src="@drawable/ic_ai_model_deepseek"
             android:scaleType="fitCenter" />
 
-        <!-- 多媒体模型眼睛角标:右下角,模型支持图片输入时显示 -->
+        <!-- 多媒体模型眼睛角标:贴在圆右下角 -->
         <ImageView
             android:id="@+id/imageViewEyeBadge"
-            android:layout_width="12dp"
-            android:layout_height="12dp"
+            android:layout_width="10dp"
+            android:layout_height="10dp"
             android:layout_gravity="bottom|end"
-            android:layout_marginEnd="10dp"
-            android:layout_marginBottom="10dp"
+            android:layout_marginEnd="3dp"
+            android:layout_marginBottom="3dp"
             android:background="@drawable/bg_eye_badge"
             android:contentDescription="支持图片输入"
             android:padding="1dp"

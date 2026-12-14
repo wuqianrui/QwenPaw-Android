@@ -34,6 +34,10 @@ object ModelIcons {
         "chatgpt" to R.drawable.ic_ai_model_chatgpt,
         "openai" to R.drawable.ic_ai_model_chatgpt,
         "gpt" to R.drawable.ic_ai_model_chatgpt,
+        "hunyuan" to R.drawable.ic_ai_model_hunyuan,
+        // 混元在部分部署里的模型名是短前缀 hy(如 hy-mt / hy-chat),大小写不敏感;
+        // 放在靠后位置,避免把同时含其他厂商关键字的名字抢走
+        "hy" to R.drawable.ic_ai_model_hunyuan,
         "dashscope" to R.drawable.ic_ai_model_qwen,
         "aliyun" to R.drawable.ic_ai_model_qwen
     )
