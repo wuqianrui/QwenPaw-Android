@@ -2,9 +2,15 @@
 
 基于 QwenPaw RESTful API 的 Android 原生聊天应用，使用 Kotlin 开发，支持 SSE 流式响应。
 
-当前版本：**v1.5**（versionCode 6）
+当前版本：**v1.6**（versionCode 7）
 
 ## 更新要点
+
+### v1.6 · 2026-12-14
+
+- **审批震动加长**：波形 `[0, 600, 180, 750]`，有效震动 **1.35s**（实测 dumpsys `duration: 1559ms`），替换 v1.5 的 220/320ms 两段。通道仍是 `USAGE_NOTIFICATION`。
+- **依据是实测手感**：在会话列表页临时挂「800ms 震 + 200ms 停」连震 60s，用户体感「强烈感受到」；而 220/320ms 在面板上被形容成「没有振动」。所以每段拉到 600/750ms —— 接近被确认有效的 800ms 量级，总时长控制在 1.5s 内不至于像来电。
+- 临时测试代码已移除（`SessionListActivity` 零改动），`CurrentVibration: null` 复核通过。
 
 ### v1.5 · 2026-12-14
 

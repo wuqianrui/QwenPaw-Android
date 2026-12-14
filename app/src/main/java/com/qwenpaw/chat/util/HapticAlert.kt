@@ -24,12 +24,14 @@ import androidx.core.content.ContextCompat
 object HapticAlert {
 
     /**
-     * 两段渐强：[静止, 震, 停, 震]，有效震动 540ms。
+     * 两段渐强：[静止, 震, 停, 震]，有效震动 1.35s。
      *
-     * 原来用的三段 90/90/170ms 在 OPPO 这类线性马达上太短，几段短促脉冲会被感知成
-     * 「一下轻微的顿感」而不是提醒；加长到两段 220ms + 320ms 才能在口袋里被察觉。
+     * 长度是实测调出来的，不是估算：用「800ms 震 + 200ms 停」在主页面连震 60s，
+     * 用户体感「强烈感受到」；而原来 220/320ms 的两段在面板上被形容成「没有振动」。
+     * 所以每段拉到 600/750ms —— 接近被确认有效的 800ms 量级，总时长仍控制在 1.5s 内，
+     * 不至于像来电那样烦人。
      */
-    private val APPROVAL_TIMINGS = longArrayOf(0, 220, 130, 320)
+    private val APPROVAL_TIMINGS = longArrayOf(0, 600, 180, 750)
 
     /** 满振幅（1..255）。不写 DEFAULT_AMPLITUDE：那条路会把力度交给「触感强度」设置，见下方 usage 说明 */
     private val APPROVAL_AMPLITUDES = intArrayOf(0, 255, 0, 255)
