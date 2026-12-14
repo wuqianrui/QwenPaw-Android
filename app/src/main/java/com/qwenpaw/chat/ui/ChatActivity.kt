@@ -44,6 +44,7 @@ import com.qwenpaw.chat.network.AuthService
 import com.qwenpaw.chat.network.ModelService
 import com.qwenpaw.chat.network.SSEEvent
 import com.qwenpaw.chat.network.UploadService
+import com.qwenpaw.chat.util.HapticAlert
 import com.qwenpaw.chat.util.ImageDecode
 import com.qwenpaw.chat.util.LocalMediaCache
 import com.qwenpaw.chat.util.ModelIcons
@@ -982,6 +983,10 @@ class ChatActivity : AppCompatActivity() {
         if (approvalDialog == null) {
             approvalPendingId = null
             resumeThinkingHint()
+        } else {
+            // 面板可能是用户切走、手机揣兜里的时候弹出来的，补一次震动，
+            // 免得 300s 到期按超时处理、整条审批白白过期
+            HapticAlert.approval(this)
         }
     }
 

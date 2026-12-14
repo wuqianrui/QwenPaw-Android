@@ -1,7 +1,9 @@
 package com.qwenpaw.chat.ui
 
+import android.Manifest
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -12,8 +14,10 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.qwenpaw.chat.R
 import com.qwenpaw.chat.model.Account
@@ -50,6 +54,15 @@ class LoginActivity : AppCompatActivity() {
     private lateinit var tokenManager: TokenManager
     private lateinit var authService: AuthService
 
+    /**
+     * VIBRATE 申请。它是 normal 权限，正常情况下安装即授予、不会弹窗；
+     * 但万一被 ROM 的权限管理/省电策略关掉，等到对话页真弹审批面板时才发现震不了，
+     * 审批就已经在阻塞里干等了——所以放在启动入口这一层先确保。
+     * 结果不需要回调处理：HapticAlert 每次震动前还会再判一次。
+     */
+    private val vibratePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     // 当前在登录表单中操作的账号(若为 null 表示新增)
     private var editingAccountId: String? = null
 
@@ -62,8 +75,17 @@ class LoginActivity : AppCompatActivity() {
 
         initViews()
         setupListeners()
+        ensureVibratePermission()
         loadInitialState()
         tryAutoLogin()
+    }
+
+    /** 审批震动的前置权限（normal 权限，这里只是兜底补申请，正常不会出现弹窗） */
+    private fun ensureVibratePermission() {
+        val granted = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.VIBRATE
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) vibratePermissionLauncher.launch(Manifest.permission.VIBRATE)
     }
 
     override fun onResume() {
